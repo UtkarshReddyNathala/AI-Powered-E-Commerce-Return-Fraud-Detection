@@ -1,212 +1,221 @@
-# ReturnGuard – AI-Powered Return & Refund Fraud Detection
+# ReturnGuard
 
-ReturnGuard is an AI-powered e-commerce return review system that combines **multi-agent AI, machine learning, image similarity, RAG and policy-based governance** to detect suspicious return requests and support faster, safer decisions.
+**AI-Powered E-Commerce Return Fraud Detection and Review System**
 
-It analyses customer history, return policies, product images and behavioural signals before recommending whether a return should be approved, denied or escalated for human review.
+ReturnGuard combines multi-agent AI, machine learning, image analysis, RAG, and policy-based governance to investigate suspicious return requests and support reliable return decisions.
 
-**Key Highlights**
-- Multi-agent investigation using LangGraph.
-- Approximately **25 seconds** for return processing.
-- ML-based fraud risk prediction.
-- Product image matching using CLIP and cosine similarity.
-- Policy retrieval using RAG and Qdrant.
-- Four configurable automation levels.
-- Human-in-the-loop review, authentication and audit tracking.
+## 1. Problems Addressed
 
-## System Architecture
+- **Return fraud:** False damage claims, wrong-item claims, and manipulated evidence.
+- **Image manipulation:** Uploaded images that do not match the ordered product or may be AI-generated.
+- **Policy violations:** Returns submitted outside the allowed return period or against business rules.
+- **Suspicious customer activity:** Repeated returns and shared device, address, or payment fingerprints.
+- **Manual review delays:** Time-consuming investigations and inconsistent decisions.
+- **Limited transparency:** Difficulty understanding and auditing return decisions.
+
+## 2. System Architecture
 
 ![ReturnGuard System Architecture](docs/architecture.png)
 
-The system consists of three main application components:
+The system has three main application components:
 
-| Component | Technology | Responsibility |
-|---|---|---|
-| Frontend | Next.js, React, TypeScript | Customer portal and reviewer dashboard |
-| Backend | FastAPI, Python | APIs, authentication, database operations and job creation |
-| AI Worker | Python, LangGraph | Background AI investigation, ML, RAG and governance |
+- **Frontend:** Next.js, React, TypeScript.
+- **Backend:** Python, FastAPI.
+- **AI Worker:** Python, LangGraph.
 
-**Supporting infrastructure:** PostgreSQL, Redis, ARQ, Qdrant, MinIO, Keycloak, HashiCorp Vault, OPA, IBM ContextForge, Bifrost, Langfuse, Prometheus and Grafana.
+Supporting services include PostgreSQL, Redis, ARQ, MinIO, Qdrant, Keycloak, OPA, HashiCorp Vault, and IBM ContextForge.
 
-## How a Return Is Reviewed
+## 3. Return Processing Workflow
 
 ```mermaid
 flowchart TD
-    C[Customer submits a return<br/>with a photo] --> API[FastAPI backend]
-    API --> Q[(Redis queue)]
-    Q --> DQ{Data-quality check}
-    DQ -- not enough data --> GG
-    DQ -- ok --> PL[Planner]
-    PL --> IN[Intake]
-    IN --> PO[Policy<br/>RAG on Qdrant]
-    PO -- photo to check --> IM[Image<br/>CLIP + AI detector]
-    PO -- no photo check --> BE
-    IM --> BE[Behaviour<br/>risk model + ring check]
-    BE --> DE[Decision]
-    DE --> CR[Critic]
-    CR --> EX[Explanation]
-    EX --> GG{Governance Gate<br/>OPA rules}
-    GG -- safe and allowed --> AA[Auto-approved]
-    GG -- everything else --> HR[Human reviewer<br/>dashboard]
+    A[Customer Submits Return] --> B[FastAPI Validation]
+    B --> C[Store Return and Image]
+    C --> D[Create Background Job]
+    D --> E[Redis and ARQ Worker]
+    E --> F[LangGraph Investigation]
+    F --> G[Governance Gate]
+    G --> H{Final Route}
+    H --> I[Eligible for Approval]
+    H --> J[Human Review]
+    H --> K[Further Information Required]
+    J --> L[Reviewer Decision]
+    I --> M[Return Status Update]
+    L --> M
 ```
 
-### Workflow Summary
+## 4. FastAPI Backend
 
-| Step | Process |
+The backend manages API requests, authentication, database operations, image uploads, and background-job creation.
+
+**Main router modules:**
+
+| Router | Responsibility |
 |---|---|
-| 1. Return submission | Customer submits return details and a product photo. |
-| 2. Validation & storage | FastAPI validates the request; PostgreSQL stores the data and MinIO stores images. |
-| 3. Background processing | Redis queues the review job; the ARQ Worker picks it up asynchronously. |
-| 4. Investigation | LangGraph coordinates the agents using shared workflow state. |
-| 5. Evidence analysis | Agents check order details, policies, images and customer behaviour. |
-| 6. Decision & review | Decision Agent proposes an outcome; Critic independently checks it. |
-| 7. Governance | OPA determines whether automatic approval is permitted. |
-| 8. Final handling | Eligible returns are auto-approved; other cases go to a human reviewer. |
+| `shop.py` | Products and shopping |
+| `orders.py` | Order operations |
+| `returns.py` | Return submission and tracking |
+| `dashboard.py` | Reviewer and admin operations |
+| `appeals.py` | Return appeals |
+| `analytics.py` | Analytics |
+| `ws.py` | WebSocket updates |
+| `health.py` | Health checks |
 
-## AI Agents and Their Responsibilities
+**Return submission:** `POST /returns`
+
+The backend validates the request, verifies ownership, checks duplicate returns, processes the uploaded image, and stores the return in PostgreSQL. An Outbox record and Redis job queue help prevent investigation jobs from being lost if job delivery is interrupted.
+
+The Next.js API proxy forwards authenticated requests to FastAPI.
+
+## 5. Multi-Agent AI Pipeline
+
+LangGraph coordinates the investigation through **10 specialized agents**:
 
 | Agent | Responsibility |
 |---|---|
-| Data Quality | Checks whether required return information is available |
-| Planner | Creates the investigation plan |
-| Intake | Retrieves and validates order information |
-| Policy | Uses RAG and policy rules to check return eligibility |
-| Image | Checks product-image similarity and AI-generated image likelihood |
-| Behaviour | Analyses fraud risk, customer history and shared fingerprints |
-| Decision | Recommends approve, deny or escalate |
-| Critic | Independently reviews and can veto the proposed decision |
-| Explanation | Generates a clear explanation of the investigation |
-| Governance | Applies OPA rules to control the final workflow outcome |
+| Data Quality | Checks whether required information is available |
+| Planner | Selects the required investigation steps |
+| Intake | Examines order and return information |
+| Policy | Checks return-policy eligibility using RAG |
+| Image | Verifies product-image similarity and AI-generated image likelihood |
+| Behaviour | Evaluates customer history and fraud risk |
+| Decision | Combines investigation results and recommends an outcome |
+| Critic | Reviews the proposed decision |
+| Explanation | Generates a clear decision explanation |
+| Governance | Applies hard rules and controls the final route |
 
-## Machine Learning & Image Analysis
+The Image Agent runs conditionally when an image is available and required.
 
-| Model / Technique | Purpose |
-|---|---|
-| `HistGradientBoostingClassifier` | Predicts return fraud risk using customer and return-related features |
-| `CalibratedClassifierCV` with isotonic calibration | Calibrates predicted fraud probabilities |
-| CLIP `ViT-B-32` | Compares original product and uploaded return images |
-| Cosine similarity | Measures similarity between CLIP image embeddings |
-| `haywoodsloan/ai-image-detector-deploy` | Estimates whether an uploaded image may be AI-generated |
-| Gemini Vision | Performs additional analysis for borderline image matches |
-| Gemini models | Support agent reasoning, decision review and explanations |
+**Background processing:**
+
+- Redis and ARQ execute `review_return(return_id)`.
+- LangGraph maintains shared investigation state.
+- PostgreSQL checkpointing supports workflow recovery.
+- Failed jobs are retried up to **3 times** before dead-letter handling and human escalation.
+
+## 6. Machine Learning, Image Analysis and RAG
+
+**Fraud risk prediction**
+
+- `HistGradientBoostingClassifier` from Scikit-learn.
+- `CalibratedClassifierCV` with isotonic calibration.
+- Uses customer, order, return, and shared-fingerprint features.
+- Produces a fraud-risk score.
+
+**Image verification**
+
+- CLIP ViT-B-32 (`laion2b_s34b_b79k`) compares the uploaded image with the original product image.
+- `haywoodsloan/ai-image-detector-deploy` estimates AI-generated image likelihood.
+- Gemini Vision provides an additional check for borderline image matches.
 
 **CLIP similarity thresholds**
 
-| Similarity score | Result |
+| Similarity Score | Result |
 |---|---|
-| ≥ 0.75 | Match |
-| 0.60 – below 0.75 | Borderline |
-| Below 0.60 | Mismatch |
+| **≥ 0.75** | Match |
+| **0.60 to < 0.75** | Borderline |
+| **< 0.60** | Mismatch |
 
-## RAG & MCP
+**Retrieval-Augmented Generation (RAG)**
 
-| Component | Implementation | Purpose |
-|---|---|---|
-| RAG | LangChain + Qdrant | Retrieves relevant return-policy sections |
-| Embeddings | `gemini-embedding-001` | Converts policy text into vectors |
-| Policy retrieval | Top 3 relevant sections | Provides policy context to the Policy Agent |
-| MCP | MCP Python SDK | Provides controlled tools to agents |
-| MCP Gateway | IBM ContextForge | Controls agent access to tools |
-| LLM Gateway | Bifrost | Routes model requests to Gemini |
+- Gemini Embedding 001 converts policy sections into embeddings.
+- Qdrant stores and retrieves relevant policy information.
+- The Policy Agent retrieves the **top 3** relevant sections.
+- MCP `check_policy` verifies business rules, including the **30-day** return window and the high-value refund threshold of **above $250**.
 
-**MCP tools**
+## 7. Governance and Security
 
-| Tool | Purpose |
-|---|---|
-| `get_order` | Retrieves order details |
-| `check_policy` | Checks return-window and high-value rules |
-| `get_customer_history` | Retrieves customer return history |
-| `flag_ring` | Identifies accounts sharing address, device or payment fingerprints |
+### Four AI Automation Levels
 
-All four MCP tools are read-only.
-
-## Background Processing & Workflow Persistence
-
-| Technology | Responsibility |
-|---|---|
-| Redis | Background job queue and caching |
-| ARQ Worker | Executes return-review jobs asynchronously |
-| Outbox Pattern | Helps prevent jobs from being lost when Redis is unavailable |
-| PostgreSQL | Stores application data, agent results and audit records |
-| LangGraph Checkpointer | Persists workflow checkpoints |
-| WebSockets | Sends live investigation progress to the dashboard |
-
-The backend queues `review_return(return_id)` in Redis. The ARQ Worker processes it independently of the customer-facing API request. Failed jobs are retried up to three times before dead-letter handling and human escalation.
-
-## Authentication, Security & Governance
-
-| Component | Responsibility |
-|---|---|
-| Keycloak | User authentication and identity management |
-| JWT (RS256) | Signed access tokens for authenticated users |
-| JWKS | Verifies Keycloak token signatures |
-| RBAC | Restricts access based on customer, reviewer and admin roles |
-| OPA | Enforces authorization and return-governance rules |
-| HashiCorp Vault | Secure secrets management |
-| IBM ContextForge | Controls agent access to MCP tools |
-
-### Four Automation Levels
+ReturnGuard supports **4 levels of AI autonomy**, allowing businesses to control how much authority AI receives.
 
 | Level | Behaviour |
 |---|---|
-| `shadow` | AI investigates and records results; humans make decisions |
-| `suggest` | AI recommends a decision; a human takes action |
-| `assist` | Eligible low-risk returns can be auto-approved, with random human QA sampling |
-| `auto` | Eligible returns can be auto-approved without QA sampling |
+| **Shadow** | AI observes and logs recommendations; humans make all decisions. |
+| **Suggest** | AI recommends an action; a human reviews and performs it. |
+| **Assist** | Eligible low-risk returns are automatically approved, with random human quality checks. |
+| **Auto** | Eligible returns are automatically approved without routine human quality checks. |
 
-**Mandatory governance rules**
+These levels provide a gradual path from human-controlled decisions to controlled AI automation.
 
-- AI cannot independently finalize a denial.
-- Refunds above **$250** require human approval.
-- Kill switch sends all cases to human review.
-- Failed data-quality checks require human review.
-- If OPA is unavailable, the case is escalated.
-- A Critic veto blocks automatic approval.
+**Governance safeguards**
 
-*The demonstration refund processor updates the refund status and sends an email; it does not transfer real money through a payment provider.*
+- AI cannot independently finalize a return denial.
+- Refunds **above $250** require human review.
+- Data-quality failures and OPA failures prevent automatic approval.
+- Critic vetoes and the kill switch block automatic approval.
+- Appeals are assigned to a different reviewer from the original denial reviewer.
 
-## Monitoring & Reliability
+**Security controls**
 
-| Technology | Responsibility |
-|---|---|
-| Langfuse | Tracks LLM calls, prompts, traces and latency |
-| Prometheus | Collects application metrics |
-| Grafana | Displays monitoring dashboards |
-| ClickHouse | Stores Langfuse analytics data |
-| Audit Logs | Record important actions and investigation decisions |
-| Retry & Dead-letter Handling | Handles failed background jobs |
-| Docker | Packages application services into containers |
-| AWS ECS Fargate | Runs containerized application workloads |
+- Keycloak with JWT authentication (RS256/JWKS).
+- Role-based access control for customers, reviewers, and admins.
+- Open Policy Agent (OPA) for authorization and governance rules.
+- IBM ContextForge controls access to MCP tools.
+- HashiCorp Vault manages application secrets and credentials.
+- Agent-level tool permissions follow the principle of least privilege.
+- Secure image uploads include file validation, an **8 MB** size limit, JPEG re-encoding, and EXIF removal.
+- Prompt-injection protections keep customer-provided text separate from system instructions.
 
-## Technology Stack
+## 8. Database, Audit and Monitoring
 
-| Area | Technologies |
-|---|---|
-| Frontend | Next.js, React, TypeScript |
-| Backend | FastAPI, Python |
-| Agent orchestration | LangGraph, LangChain |
-| LLM | Gemini, Bifrost |
-| Machine Learning | Scikit-learn, HistGradientBoostingClassifier |
-| Image Analysis | CLIP, cosine similarity, AI-image detector |
-| RAG | Qdrant, Gemini Embeddings |
-| Agent Tools | MCP, IBM ContextForge |
-| Governance | Open Policy Agent (OPA) |
-| Database | PostgreSQL |
-| Queue & Workers | Redis, ARQ |
-| File Storage | MinIO |
-| Authentication | Keycloak, JWT |
-| Monitoring | Langfuse, Prometheus, Grafana |
-| Deployment | Docker, AWS ECS Fargate, ECR, ALB |
+**Data and storage**
 
-## Testing
+- PostgreSQL – Application data, workflow records, and audit logs.
+- Redis – Background jobs and caching.
+- MinIO – Product and return images.
+- Qdrant – Policy embeddings.
+- Alembic – Database migrations.
 
-The project includes verification scripts for the return workflow, AI pipeline, security, audit integrity, retries, reviewer operations and frontend.
+**Audit integrity**
+
+- SHA-256 hash-chained audit logs make record tampering detectable.
+- Database triggers prevent audit-log updates and deletions.
+- Verification script: `scripts/verify_audit_chain.py`.
+
+**Monitoring**
+
+- Langfuse – LLM calls, agent traces, prompts, token usage, and latency.
+- Prometheus – Application metrics.
+- Grafana – Monitoring dashboards.
+- ClickHouse – Langfuse analytics.
+- WebSockets – Live investigation updates.
+- MailHog – Development email testing.
+
+## 9. Deployment
+
+- Docker and Docker Compose for containerization.
+- GitHub Actions for CI/CD.
+- Amazon ECR for container image storage.
+- AWS EC2 for application deployment.
+- Automated build, push, deployment, migrations, and health checks.
+
+**Performance note:** Approximately **25 seconds** is the current estimated return-investigation processing time, not a measured benchmark. Validate it using `make loadtest` before presenting it as an actual performance result.
+
+**Note:** The demo refund processor updates the return status and sends notifications; it does not execute real payment refunds. Demo-mode security settings should be replaced with production configurations before deployment.
+
+## 10. Running the Project
+
+Configure the required environment variables and credentials before starting.
 
 ```bash
-make smoke
-make opa-test
-make loadtest
+# Generate development secrets
+python scripts/gen_secrets.py
+
+# Start services
+make up
+
+# Run database migrations
+make migrate
+
+# Seed initial data
+make seed
+
+# Set up AI models, policies, and MCP
+make ai-setup
+
+# Start the frontend
+cd frontend
+npm install
+npm run dev
 ```
-
----
-
-**ReturnGuard combines multi-agent AI, machine learning, image analysis and policy-based governance to make e-commerce return reviews faster, more transparent and controlled.**
