@@ -4,6 +4,21 @@
 
 ReturnGuard combines multi-agent AI, machine learning, image analysis, RAG, and policy-based governance to investigate suspicious return requests and support reliable return decisions.
 
+## Table of Contents
+
+1. [Problems Addressed](#1-problems-addressed)
+2. [System Architecture](#2-system-architecture)
+3. [Return Processing Workflow](#3-return-processing-workflow)
+4. [FastAPI Backend](#4-fastapi-backend)
+5. [Multi-Agent AI Pipeline](#5-multi-agent-ai-pipeline)
+6. [Machine Learning, Image Analysis and RAG](#6-machine-learning-image-analysis-and-rag)
+7. [Governance and Security](#7-governance-and-security)
+8. [Database, Audit and Monitoring](#8-database-audit-and-monitoring)
+9. [Deployment](#9-deployment)
+10. [Running the Project](#10-running-the-project)
+
+---
+
 ## 1. Problems Addressed
 
 - **Return fraud:** False damage claims, wrong-item claims, and manipulated evidence.
