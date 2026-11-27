@@ -1,0 +1,19 @@
+{
+  "client": {
+    "drop_excess_requests": false,
+    "allow_direct_keys": true
+  },
+  "providers": {
+    "gemini": {
+      "keys": [
+        {
+          "id": "gemini-main",
+          "name": "gemini-main",
+          "value": "env.GEMINI_API_KEY",
+          "models": ["*"],
+          "weight": 1.0
+        }
+      ]
+    }
+  }
+}

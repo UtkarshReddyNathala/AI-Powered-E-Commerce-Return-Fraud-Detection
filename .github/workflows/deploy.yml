@@ -1,0 +1,205 @@
+name: deploy
+
+# CD: on every push to main, two jobs run in order -
+#   1. build-and-push - builds the three app images (backend, worker, mcp-server)
+#                       and pushes them to Amazon ECR
+#   2. deploy         - copies the stack's config files to the EC2 server, SSHes in,
+#                       pulls the new images, restarts the stack and checks its health
+# The deploy job only starts if the build succeeded (via `needs:`), so a broken
+# image never reaches the server. Uses long-lived AWS access keys (stored as GitHub
+# secrets) and a regular ubuntu-latest runner that SSHes out to the box - no
+# self-hosted runner needed, no SSM.
+#
+# GitHub secrets needed: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, EC2_HOST,
+# EC2_USER, EC2_SSH_KEY, APP_ENV_FILE (the whole contents of your .env file).
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-north-1
+  ECR_REPOSITORY_PREFIX: returnguard   # repos: returnguard-backend, -worker, -mcp-server
+  APP_DIR: returnguard                 # folder on the server, inside the user's home
+  APP_PORT: 8000                       # the backend API
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    outputs:
+      registry: ${{ steps.ecr.outputs.registry }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push images
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          # One image per app service; each folder has its own Dockerfile.
+          for SERVICE in backend worker mcp-server; do
+            REPO="$ECR_REPOSITORY_PREFIX-$SERVICE"
+            IMAGE="$REGISTRY/$REPO"
+
+            # Create the ECR repository the first time (no manual setup needed).
+            aws ecr describe-repositories --repository-names "$REPO" >/dev/null 2>&1 \
+              || aws ecr create-repository --repository-name "$REPO" >/dev/null
+
+            echo "==> Building $SERVICE"
+            docker build -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" "./$SERVICE"
+            docker push "$IMAGE:$GITHUB_SHA"
+            docker push "$IMAGE:latest"
+          done
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # The server runs the whole stack with Docker Compose, so it needs the compose
+      # files and the config folders they mount (infra, seed, ml, scripts).
+      - name: Copy stack files to the server
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "docker-compose.yml,infra,seed,ml,scripts"
+          target: ${{ env.APP_DIR }}
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          REGISTRY: ${{ needs.build-and-push.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+          ECR_REPOSITORY_PREFIX: ${{ env.ECR_REPOSITORY_PREFIX }}
+          AWS_REGION: ${{ env.AWS_REGION }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          ENV_FILE_CONTENT: ${{ secrets.APP_ENV_FILE }}
+          APP_DIR: ${{ env.APP_DIR }}
+          APP_PORT: ${{ env.APP_PORT }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 45m   # the first deploy pulls big images and trains the model
+          envs: REGISTRY,IMAGE_TAG,ECR_REPOSITORY_PREFIX,AWS_REGION,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY,ENV_FILE_CONTENT,APP_DIR,APP_PORT
+          script: |
+            set -euo pipefail
+            cd "$HOME/$APP_DIR"
+
+            # Install Docker and Docker Compose on the box if they aren't there yet -
+            # makes a completely fresh instance deployable with zero manual setup.
+            if ! command -v docker >/dev/null 2>&1; then
+              echo "==> Installing Docker"
+              sudo apt-get update -y
+              sudo apt-get install -y docker.io
+              sudo systemctl enable --now docker
+            fi
+            if ! sudo docker compose version >/dev/null 2>&1; then
+              echo "==> Installing Docker Compose"
+              sudo apt-get update -y
+              sudo apt-get install -y docker-compose-v2
+            fi
+
+            # Install the AWS CLI on the box if it isn't there yet (needed to log into ECR).
+            if ! command -v aws >/dev/null 2>&1; then
+              echo "==> Installing AWS CLI v2 (official installer - apt's awscli package isn't reliably available)"
+              sudo apt-get update -y
+              sudo apt-get install -y curl unzip
+              curl -s "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "/tmp/awscliv2.zip"
+              unzip -q -o /tmp/awscliv2.zip -d /tmp
+              sudo /tmp/aws/install
+              rm -rf /tmp/awscliv2.zip /tmp/aws
+            fi
+
+            # Install Python for the setup scripts (ContextForge tool permissions).
+            if [ ! -x .venv/bin/python ]; then
+              echo "==> Installing Python for the setup scripts"
+              sudo apt-get update -y
+              sudo apt-get install -y python3-venv python-is-python3
+              python3 -m venv .venv
+            fi
+            .venv/bin/pip install -q -r scripts/requirements.txt
+
+            echo "==> Writing runtime .env"
+            {
+              printf '%s\n' "$ENV_FILE_CONTENT"
+              echo "BACKEND_IMAGE=$REGISTRY/$ECR_REPOSITORY_PREFIX-backend:$IMAGE_TAG"
+              echo "WORKER_IMAGE=$REGISTRY/$ECR_REPOSITORY_PREFIX-worker:$IMAGE_TAG"
+              echo "MCP_SERVER_IMAGE=$REGISTRY/$ECR_REPOSITORY_PREFIX-mcp-server:$IMAGE_TAG"
+            } > .env
+            chmod 600 .env
+
+            echo "==> Logging in to ECR"
+            aws ecr get-login-password --region "$AWS_REGION" \
+              | sudo docker login --username AWS --password-stdin "$REGISTRY"
+
+            # The image names written into .env above make Compose use the ECR images.
+            COMPOSE="sudo docker compose --profile observability"
+
+            echo "==> Pulling new images ($IMAGE_TAG)"
+            $COMPOSE pull --quiet
+
+            echo "==> Restarting the stack"
+            $COMPOSE up -d --no-build --remove-orphans
+
+            echo "==> Creating / updating database tables"
+            $COMPOSE run --rm backend alembic upgrade head
+
+            echo "==> Waiting for every service to be healthy"
+            sudo bash scripts/wait_healthy.sh 600
+
+            echo "==> Loading products and policy (safe to run again)"
+            $COMPOSE run --rm backend python -m seed.seed
+
+            # First deploy only: build the training data, train the risk model, index
+            # the policy for search, and push the agent prompts to Langfuse.
+            if [ ! -f ml/registry/LATEST ]; then
+              echo "==> First deploy: one-time AI setup"
+              $COMPOSE run --rm worker python -m ml.generate_dataset
+              $COMPOSE run --rm worker python -m ml.train
+              $COMPOSE run --rm worker python -m pipeline.policy_index
+              $COMPOSE run --rm worker python -m pipeline.sync_prompts
+            fi
+
+            echo "==> Setting each agent's tool permissions in ContextForge (safe to run again)"
+            sudo .venv/bin/python scripts/mcp_setup.py
+
+            echo "==> Restarting the worker to pick up the model and tool settings"
+            $COMPOSE restart worker
+
+            echo "==> Cleaning up old images"
+            sudo docker image prune -f
+
+            # /health/deep checks every dependency and reports "ok" only if all of them work.
+            echo "==> Health check"
+            for _ in $(seq 1 20); do
+              if curl -fsS "http://localhost:${APP_PORT}/health/deep" 2>/dev/null | grep -q '"status":"ok"'; then
+                echo "Deployed OK: $IMAGE_TAG"
+                exit 0
+              fi
+              sleep 6
+            done
+            echo "Health check failed after 2 minutes"
+            curl -sS "http://localhost:${APP_PORT}/health/deep" || true
+            exit 1
