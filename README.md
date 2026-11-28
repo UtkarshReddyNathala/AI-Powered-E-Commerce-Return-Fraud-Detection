@@ -234,3 +234,10 @@ cd frontend
 npm install
 npm run dev
 ```
+
+
+**Author**: Utkarsh Reddy Nathala
+
+**Linkedin**: https://www.linkedin.com/in/utkarshreddynathala/
+
+**Contact**: utkarshnathala@gmail.com , 8977011784
